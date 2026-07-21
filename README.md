@@ -1,271 +1,141 @@
+<!--
+  Keep the title and badges OUTSIDE the centered <div>: the Terraform Registry's markdown renderer
+  does not parse markdown inside an HTML block, so a # heading or [![badge]] in the div renders as
+  literal text on the registry. Only the logo (HTML) goes in the div.
+-->
+<div align="center">
+  <a href="https://libredevops.org">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://libredevops.org/assets/libre-devops-white.png">
+      <img alt="Libre DevOps" src="https://libredevops.org/assets/libre-devops-black.png" width="300">
+    </picture>
+  </a>
+</div>
+
+# Terraform Azure App Configuration
+
+Creates Azure App Configuration stores with their geo-replicas, configuration keys, and feature flags.
+
+[![CI](https://github.com/libre-devops/terraform-azurerm-app-configuration/actions/workflows/ci.yml/badge.svg)](https://github.com/libre-devops/terraform-azurerm-app-configuration/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/libre-devops/terraform-azurerm-app-configuration?sort=semver&label=release)](https://github.com/libre-devops/terraform-azurerm-app-configuration/releases/latest)
+[![Terraform Registry](https://img.shields.io/badge/registry-libre--devops-7B42BC?logo=terraform&logoColor=white)](https://registry.terraform.io/namespaces/libre-devops)
+[![License](https://img.shields.io/github/license/libre-devops/terraform-azurerm-app-configuration)](./LICENSE)
+
+---
+
+## Overview
+
+App Configuration stores keyed by name, covering the full `azurerm_app_configuration` surface (sku,
+identity, customer-managed-key encryption, geo-replicas, soft delete and purge protection, ARM data
+plane proxy) plus the data plane: **configuration keys** (`azurerm_app_configuration_key`) and
+**feature flags** (`azurerm_app_configuration_feature`, with targeting, timewindow, custom, and
+percentage filters). Secure by default: **access keys disabled** (`local_auth_enabled = false`, the
+data plane is Entra ID only, which is also how this module writes keys and features). The store has
+no IP firewall, so `public_network_access` defaults to Enabled; set it to Disabled and reach the
+store through the `private-endpoint` module for network isolation. The resource group is passed by id.
+
+Keys and features target a store created in the same call (by its map key) or an **existing** store
+(by `configuration_store_id`). The split matters because writing the data plane needs the
+**App Configuration Data Owner** role on the store, and a fresh grant is eventually consistent: a
+consumer typically creates the store in one call, grants the role (`role-assignment` module plus a
+`time_sleep`), then writes keys and features in a second, data-only call against the store id (which
+needs no `resource_group_id` or `location`).
+
+> A `kv` value lands in the store **and in Terraform state** in plain text (the provider has no
+> write-only variant for App Configuration keys). Put secrets in Key Vault and reference them with
+> `type = "vault"` and `vault_key_reference`; a check block warns when a kv key name looks like a
+> credential.
+
+## Usage
+
 ```hcl
-###############################################################################
-# App Configuration stores
-###############################################################################
+module "app_configuration" {
+  source  = "libre-devops/app-configuration/azurerm"
+  version = "~> 4.0"
 
-resource "azurerm_app_configuration" "this" {
-  for_each = { for index, value in var.app_configurations : index => merge(value, { index = index }) }
+  resource_group_id = module.rg.ids["rg-ldo-uks-prd-001"]
+  location          = "uksouth"
+  tags              = module.tags.tags
 
-  name                                             = each.value.name
-  resource_group_name                              = each.value.rg_name
-  location                                         = each.value.location
-  sku                                              = lower(each.value.sku)
-  local_auth_enabled                               = each.value.local_auth_enabled
-  public_network_access                            = each.value.public_network_access_enabled == true ? "Enabled" : "Disabled"
-  purge_protection_enabled                         = each.value.purge_protection_enabled
-  soft_delete_retention_days                       = each.value.soft_delete_retention_days
-  tags                                             = each.value.tags
-  data_plane_proxy_authentication_mode             = lower(each.value.data_plane_proxy_authentication_mode) == "pass-through" ? "Pass-through" : title(each.value.data_plane_proxy_authentication_mode)
-  data_plane_proxy_private_link_delegation_enabled = each.value.data_plane_proxy_private_link_delegation_enabled
-
-  dynamic "identity" {
-    for_each = each.value.identity_type == "SystemAssigned" ? [each.value.identity_type] : []
-    content {
-      type = each.value.identity_type
-    }
-  }
-
-  dynamic "identity" {
-    for_each = each.value.identity_type == "SystemAssigned, UserAssigned" ? [each.value.identity_type] : []
-    content {
-      type         = each.value.identity_type
-      identity_ids = try(each.value.identity_ids, [])
-    }
-  }
-
-  dynamic "identity" {
-    for_each = each.value.identity_type == "UserAssigned" ? [each.value.identity_type] : []
-    content {
-      type         = each.value.identity_type
-      identity_ids = try(each.value.identity_ids, [])
-    }
-  }
-
-  dynamic "encryption" {
-    for_each = each.value.encryption != null ? [each.value.encryption] : []
-    content {
-      identity_client_id       = encryption.value.identity_client_id
-      key_vault_key_identifier = encryption.value.key_vault_key_identifier
-    }
-  }
-
-  dynamic "replica" {
-    for_each = each.value.replica != null ? each.value.replica : []
-    content {
-      name     = replica.value.name
-      location = replica.value.location
-    }
-  }
-}
-
-resource "azurerm_role_assignment" "app_config_data_owner" {
-  for_each = local.role_assignment_instances
-
-  principal_id         = each.value.principal_id
-  scope                = azurerm_app_configuration.this[each.value.app_index].id
-  role_definition_name = "App Configuration Data Owner"
-}
-
-
-###############################################################################
-# Feature flags
-###############################################################################
-
-resource "azurerm_app_configuration_feature" "this" {
-  # Always depend on the role‑assignment resource – even if no instances are
-  # created, the address is still valid and keeps the graph simple.
-  depends_on = [azurerm_role_assignment.app_config_data_owner]
-
-  for_each = {
-    for v in flatten([
-      for app_index, app in var.app_configurations : [
-        for feature_index, feature in(app.features != null ? app.features : []) : {
-          app_index     = app_index
-          feature_index = feature_index
-          feature       = feature
-        } if app.create_app_config_features
-      ]
-    ]) : "${v.app_index}_${v.feature_index}" => v
-  }
-
-  configuration_store_id  = azurerm_app_configuration.this[each.value.app_index].id
-  name                    = each.value.feature.name
-  key                     = coalesce(each.value.feature.key, each.value.feature.name)
-  description             = each.value.feature.description
-  label                   = each.value.feature.label
-  enabled                 = each.value.feature.enabled
-  locked                  = each.value.feature.locked
-  tags                    = each.value.feature.tags
-  percentage_filter_value = each.value.feature.percentage_filter_value
-
-  dynamic "targeting_filter" {
-    for_each = each.value.feature.targeting_filter != null ? [each.value.feature.targeting_filter] : []
-    content {
-      default_rollout_percentage = targeting_filter.value.default_rollout_percentage
-
-      dynamic "groups" {
-        for_each = targeting_filter.value.groups != null ? targeting_filter.value.groups : []
-        content {
-          name               = groups.value.name
-          rollout_percentage = groups.value.rollout_percentage
-        }
+  app_configurations = {
+    "appcs-ldo-uks-prd-001" = {
+      replicas = {
+        "ukwest" = { location = "ukwest" }
       }
-
-      users = targeting_filter.value.users
     }
   }
 
-  dynamic "timewindow_filter" {
-    for_each = each.value.feature.timewindow_filter != null ? [each.value.feature.timewindow_filter] : []
-    content {
-      start = timewindow_filter.value.start
-      end   = timewindow_filter.value.end
+  app_configuration_keys = {
+    "app/greeting" = {
+      app_configuration_key = "appcs-ldo-uks-prd-001"
+      value                 = "hello"
     }
   }
-}
-
-###############################################################################
-# Key‑Value pairs (plain)
-###############################################################################
-
-resource "azurerm_app_configuration_key" "key_value_pairs" {
-  depends_on = [azurerm_role_assignment.app_config_data_owner]
-
-  for_each = {
-    for v in flatten([
-      for app_index, app in var.app_configurations : [
-        for kv_index, kv in(app.key_value_pairs != null ? app.key_value_pairs : []) : {
-          app_index = app_index
-          kv_index  = kv_index
-          kv        = kv
-        } if app.create_app_config_key_value_pairs
-      ]
-    ]) : "${v.app_index}_${v.kv_index}" => v
-  }
-
-  configuration_store_id = azurerm_app_configuration.this[each.value.app_index].id
-  key                    = each.value.kv.key
-  value                  = each.value.kv.value
-  label                  = each.value.kv.label
-  content_type           = each.value.kv.content_type
-  type                   = each.value.kv.type
-  locked                 = each.value.kv.locked
-  tags                   = each.value.kv.tags
-}
-
-###############################################################################
-# Key‑Value pairs (secret)
-###############################################################################
-
-resource "azurerm_app_configuration_key" "secret_key_value_pairs" {
-  depends_on = [azurerm_role_assignment.app_config_data_owner]
-
-  for_each = {
-    for v in flatten([
-      for app_index, app in var.app_configurations : [
-        for secret_index, secret in(app.secret_key_value_pairs != null ? app.secret_key_value_pairs : []) : {
-          app_index    = app_index
-          secret_index = secret_index
-          secret       = secret
-        } if app.create_app_config_secret_key_value_pairs
-      ]
-    ]) : "${v.app_index}_${v.secret_index}" => v
-  }
-
-  configuration_store_id = azurerm_app_configuration.this[each.value.app_index].id
-  key                    = each.value.secret.key
-  vault_key_reference    = each.value.secret.value
-  label                  = each.value.secret.label
-  content_type           = each.value.secret.content_type
-  type                   = each.value.secret.type
-  locked                 = each.value.secret.locked
-  tags                   = each.value.secret.tags
-}
-
-###############################################################################
-# Private Endpoints – driven by local.private_endpoints
-###############################################################################
-
-resource "azurerm_private_endpoint" "this" {
-  for_each = local.private_endpoints
-
-  depends_on = [azurerm_app_configuration_key.key_value_pairs, azurerm_app_configuration_key.secret_key_value_pairs, azurerm_app_configuration_feature.this]
-
-  name                          = coalesce(each.value.pe.private_endpoint_name, "pe-${azurerm_app_configuration.this[each.value.app_index].name}")
-  location                      = coalesce(each.value.pe.location, each.value.app.location)
-  resource_group_name           = coalesce(each.value.pe.rg_name, each.value.app.rg_name)
-  subnet_id                     = each.value.pe.subnet_id
-  custom_network_interface_name = coalesce(each.value.pe.custom_network_interface_name, "pe-nic-${azurerm_app_configuration.this[each.value.app_index].name}")
-  tags                          = each.value.app.tags
-
-  dynamic "private_service_connection" {
-    for_each = each.value.pe.private_service_connection != null ? [each.value.pe.private_service_connection] : []
-    content {
-      name                              = private_service_connection.value.name != null ? private_service_connection.value.name : "pvsvccon-pe-${each.value.app.name}"
-      is_manual_connection              = private_service_connection.value.is_manual_connection
-      private_connection_resource_id    = azurerm_app_configuration.this[each.value.app_index].id
-      private_connection_resource_alias = private_service_connection.value.private_connection_resource_alias
-      subresource_names                 = ["configurationStores"]
-      request_message                   = private_service_connection.value.is_manual_connection == false ? null : private_service_connection.value.request_message != null ? private_service_connection.value.request_message : "Manual approval for pe-${each.value.app.name}"
-    }
-  }
-
-  dynamic "private_dns_zone_group" {
-    for_each = each.value.pe.private_dns_zone_group != null ? [each.value.pe.private_dns_zone_group] : []
-    content {
-      name                 = private_dns_zone_group.value.name
-      private_dns_zone_ids = private_dns_zone_group.value.private_dns_zone_ids
-    }
-  }
-
-  dynamic "ip_configuration" {
-    for_each = each.value.pe.ip_configuration != null ? [each.value.pe.ip_configuration] : []
-    content {
-      name               = ip_configuration.value.name
-      private_ip_address = ip_configuration.value.private_ip_address
-      subresource_name   = ip_configuration.value.subresource_name
-      member_name        = ip_configuration.value.member_name
-    }
-  }
-}
-
-###############################################################################
-# Application Security Groups (optional per‑PE)
-###############################################################################
-
-resource "azurerm_application_security_group" "pep_asg" {
-  for_each = {
-    for k, v in local.private_endpoints : k => v if v.pe.create_asg
-  }
-
-  name                = coalesce(each.value.pe.asg_name, "asg-${each.value.pe.private_endpoint_name}")
-  location            = azurerm_private_endpoint.this[each.key].location
-  resource_group_name = azurerm_private_endpoint.this[each.key].resource_group_name
-  tags                = azurerm_private_endpoint.this[each.key].tags
-}
-
-###############################################################################
-# Association – ASG ↔ Private Endpoint (optional)
-###############################################################################
-
-resource "azurerm_private_endpoint_application_security_group_association" "pep_asg_association" {
-  for_each = {
-    for k, v in local.private_endpoints : k => v if v.pe.create_asg && v.pe.create_asg_association
-  }
-
-  private_endpoint_id           = azurerm_private_endpoint.this[each.key].id
-  application_security_group_id = azurerm_application_security_group.pep_asg[each.key].id
 }
 ```
+
+The inline `app_configuration_keys` form above only works when the applier already holds a data-plane
+role on new stores' scope (for example an inherited subscription-level grant); otherwise use the
+two-call pattern shown in [`examples/complete`](./examples/complete).
+
+## Examples
+
+- [`examples/minimal`](./examples/minimal) - a single store with the secure defaults.
+- [`examples/complete`](./examples/complete) - a store with a geo-replica and a system-assigned
+  identity, the App Configuration Data Owner grant with an RBAC settle, and a data-only second call
+  writing keys (plain, JSON, locked, and optionally vault-referenced) and feature flags exercising
+  every filter type.
+
+## Developing
+
+Local work needs **PowerShell 7+** and **[`just`](https://github.com/casey/just)**, because the recipes
+wrap the [LibreDevOpsHelpers](https://www.powershellgallery.com/packages/LibreDevOpsHelpers)
+PowerShell module (the same engine the `libre-devops/terraform-azure` action runs in CI). Install
+just with `brew install just`, or `uv tool add rust-just` then `uv run just <recipe>`.
+
+Run `just` to list recipes: `just update-ldo-pwsh` (install or force-update LibreDevOpsHelpers from
+PSGallery), `just validate`, `just scan` (Trivy only), `just pwsh-analyze` (PSScriptAnalyzer only),
+`just plan`, `just apply`, `just destroy`, `just e2e`, `just test`, and `just docs` (the
+plan/apply/destroy recipes mirror the action, including the storage firewall dance; `just e2e`
+applies an example then always destroys it, defaulting to `minimal`, so nothing is left running).
+Releasing is also `just`:
+`just increment-release [patch|minor|major]` bumps, tags, and publishes a GitHub release, and the
+Terraform Registry picks up the tag.
+
+## Security scan exceptions
+
+This module is scanned with [Trivy](https://github.com/aquasecurity/trivy); HIGH and CRITICAL
+findings fail the build. Any waiver is a deliberate, reviewed decision, never a way to quiet a
+finding that should be fixed. Waivers live in [`.trivyignore.yaml`](./.trivyignore.yaml) (the
+machine-applied source of truth, passed to Trivy with `--ignorefile`) and are mirrored in the table
+below so the reason is auditable.
+
+| Trivy ID | Resource | Finding | Justification |
+|----------|----------|---------|---------------|
+| _None_   |          |         |               |
+
+To add an exception: add an entry to `.trivyignore.yaml` (`id`, optional `paths` to scope it, and a
+`statement` recording why), then add a matching row here. Where the finding is out of this module's
+scope, point the justification at the Libre DevOps module that does address it (for example the
+private-endpoint module). Both the file and this table are reviewed in the pull request.
+
+## Reference
+
+The Requirements, Providers, Inputs, Outputs, and Resources below are generated by `terraform-docs`.
+
+<!-- BEGIN_TF_DOCS -->
 ## Requirements
 
-No requirements.
+| Name | Version |
+|------|---------|
+| <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.9.0, < 2.0.0 |
+| <a name="requirement_azurerm"></a> [azurerm](#requirement\_azurerm) | >= 4.0.0, < 5.0.0 |
 
 ## Providers
 
 | Name | Version |
 |------|---------|
-| <a name="provider_azurerm"></a> [azurerm](#provider\_azurerm) | n/a |
+| <a name="provider_azurerm"></a> [azurerm](#provider\_azurerm) | >= 4.0.0, < 5.0.0 |
 
 ## Modules
 
@@ -277,36 +147,35 @@ No modules.
 |------|------|
 | [azurerm_app_configuration.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/app_configuration) | resource |
 | [azurerm_app_configuration_feature.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/app_configuration_feature) | resource |
-| [azurerm_app_configuration_key.key_value_pairs](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/app_configuration_key) | resource |
-| [azurerm_app_configuration_key.secret_key_value_pairs](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/app_configuration_key) | resource |
-| [azurerm_application_security_group.pep_asg](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/application_security_group) | resource |
-| [azurerm_private_endpoint.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/private_endpoint) | resource |
-| [azurerm_private_endpoint_application_security_group_association.pep_asg_association](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/private_endpoint_application_security_group_association) | resource |
-| [azurerm_role_assignment.app_config_data_owner](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/role_assignment) | resource |
-| [azurerm_client_config.current](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/data-sources/client_config) | data source |
+| [azurerm_app_configuration_key.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/app_configuration_key) | resource |
 
 ## Inputs
 
 | Name | Description | Type | Default | Required |
 |------|-------------|------|---------|:--------:|
-| <a name="input_app_configurations"></a> [app\_configurations](#input\_app\_configurations) | App Configuration list object | <pre>list(object({<br/>    location                                         = optional(string, "uksouth")<br/>    name                                             = string<br/>    rg_name                                          = string<br/>    sku                                              = optional(string, "standard")<br/>    identity_type                                    = optional(string, "SystemAssigned")<br/>    identity_ids                                     = optional(list(string))<br/>    tags                                             = optional(map(string))<br/>    local_auth_enabled                               = optional(bool, false)<br/>    public_network_access_enabled                    = optional(bool, true)<br/>    purge_protection_enabled                         = optional(bool, false)<br/>    soft_delete_retention_days                       = optional(number)<br/>    data_plane_proxy_authentication_mode             = optional(string, "Pass-through")<br/>    data_plane_proxy_private_link_delegation_enabled = optional(bool, false)<br/><br/>    encryption = optional(object({<br/>      identity_client_id       = optional(string)<br/>      key_vault_key_identifier = optional(string)<br/>    }))<br/>    replica = optional(list(object({<br/>      name     = string<br/>      location = optional(string)<br/>    })))<br/>    create_app_config_data_owner_role_assignment       = optional(bool, true)<br/>    object_ids_to_assign_app_config_data_owner_role_to = optional(list(string))<br/><br/>    create_app_config_features               = optional(bool, false)<br/>    create_app_config_key_value_pairs        = optional(bool, false)<br/>    create_app_config_secret_key_value_pairs = optional(bool, false)<br/>    features = optional(list(object({<br/>      name                    = string<br/>      key                     = optional(string)<br/>      value                   = optional(string)<br/>      description             = optional(string)<br/>      label                   = optional(string)<br/>      enabled                 = optional(bool)<br/>      locked                  = optional(bool)<br/>      tags                    = optional(map(string))<br/>      percentage_filter_value = optional(number)<br/>      targeting_filter = optional(object({<br/>        default_rollout_percentage = number<br/>        groups = optional(list(object({<br/>          name               = string<br/>          rollout_percentage = number<br/>        })))<br/>        users = optional(list(string))<br/>      }))<br/>      timewindow_filter = optional(object({<br/>        start = optional(string)<br/>        end   = optional(string)<br/>      }))<br/>    })))<br/>    key_value_pairs = optional(list(object({<br/>      type         = optional(string, "kv")<br/>      key          = string<br/>      value        = optional(string)<br/>      label        = optional(string)<br/>      content_type = optional(string)<br/>      enabled      = optional(bool)<br/>      locked       = optional(bool)<br/>      tags         = optional(map(string))<br/>    })))<br/>    secret_key_value_pairs = optional(list(object({<br/>      type         = optional(string, "vault")<br/>      key          = string<br/>      value        = optional(string)<br/>      label        = optional(string)<br/>      content_type = optional(string)<br/>      enabled      = optional(bool)<br/>      locked       = optional(bool)<br/>      tags         = optional(map(string))<br/>    })))<br/>    create_private_endpoints = optional(bool, false)<br/>    private_endpoints = optional(list(object({<br/>      private_endpoint_name         = optional(string, null)<br/>      location                      = optional(string, null)<br/>      rg_name                       = optional(string, null)<br/>      subnet_id                     = string<br/>      custom_network_interface_name = optional(string, null)<br/>      tags                          = optional(map(string), {})<br/>      create_asg                    = optional(bool, false)<br/>      asg_name                      = optional(string)<br/>      create_asg_association        = optional(bool, false)<br/>      private_service_connection = optional(object({<br/>        name                              = optional(string)<br/>        is_manual_connection              = optional(bool)<br/>        private_connection_resource_alias = optional(string)<br/>        request_message                   = optional(string)<br/>      }))<br/>      private_dns_zone_group = optional(object({<br/>        name                 = string<br/>        private_dns_zone_ids = list(string)<br/>      }))<br/>      ip_configuration = optional(object({<br/>        name               = optional(string)<br/>        private_ip_address = optional(string)<br/>        subresource_name   = optional(string)<br/>        member_name        = optional(string)<br/>      }))<br/>    })))<br/>  }))</pre> | n/a | yes |
+| <a name="input_app_configuration_features"></a> [app\_configuration\_features](#input\_app\_configuration\_features) | Feature flags to write, keyed by a friendly name (the flag name defaults to the map key).<br/>Each entry targets exactly one store: app\_configuration\_key references a store created in this<br/>call by its map key, configuration\_store\_id an existing store by id. Filters (targeting,<br/>timewindow, custom, percentage) gate when the flag evaluates true. Writing features needs the<br/>App Configuration Data Owner role on the store; a fresh grant is eventually consistent, so<br/>settle it (time\_sleep) before the first write. | <pre>map(object({<br/>    app_configuration_key  = optional(string)<br/>    configuration_store_id = optional(string)<br/><br/>    name                    = optional(string)<br/>    description             = optional(string)<br/>    enabled                 = optional(bool, false)<br/>    key                     = optional(string)<br/>    label                   = optional(string)<br/>    locked                  = optional(bool, false)<br/>    percentage_filter_value = optional(number)<br/>    targeting_filters = optional(list(object({<br/>      default_rollout_percentage = number<br/>      users                      = optional(list(string), [])<br/>      groups = optional(list(object({<br/>        name               = string<br/>        rollout_percentage = number<br/>      })), [])<br/>    })), [])<br/>    timewindow_filters = optional(list(object({<br/>      start = optional(string)<br/>      end   = optional(string)<br/>    })), [])<br/>    custom_filters = optional(list(object({<br/>      name       = string<br/>      parameters = optional(map(string), {})<br/>    })), [])<br/>    tags = optional(map(string), {})<br/>  }))</pre> | `{}` | no |
+| <a name="input_app_configuration_keys"></a> [app\_configuration\_keys](#input\_app\_configuration\_keys) | Configuration keys to write, keyed by a friendly name (the configuration key defaults to the map<br/>key). Each entry targets exactly one store: app\_configuration\_key references a store created in<br/>this call by its map key, configuration\_store\_id an existing store by id. type kv stores value<br/>directly (it lands in the store AND in Terraform state, so put secrets in Key Vault and use type<br/>vault with vault\_key\_reference instead). Writing keys needs the App Configuration Data Owner role<br/>on the store; a fresh grant is eventually consistent, so settle it (time\_sleep) before the first<br/>write. | <pre>map(object({<br/>    app_configuration_key  = optional(string)<br/>    configuration_store_id = optional(string)<br/><br/>    key                 = optional(string)<br/>    label               = optional(string)<br/>    type                = optional(string, "kv")<br/>    value               = optional(string)<br/>    vault_key_reference = optional(string)<br/>    content_type        = optional(string)<br/>    locked              = optional(bool, false)<br/>    tags                = optional(map(string), {})<br/>  }))</pre> | `{}` | no |
+| <a name="input_app_configurations"></a> [app\_configurations](#input\_app\_configurations) | App Configuration stores to create, keyed by store name. Full azurerm\_app\_configuration surface:<br/>sku (free, developer, standard, premium), identity, customer-managed-key encryption, replicas<br/>(geo-replication, keyed by replica name), soft delete and purge protection, and the ARM data<br/>plane proxy settings.<br/><br/>Secure defaults: local\_auth\_enabled false (access keys disabled, data plane is Entra ID only,<br/>which is also how this module writes keys and features). public\_network\_access defaults to<br/>Enabled because the store has no IP firewall: to lock it down set it to Disabled and reach the<br/>store through a private endpoint (private-endpoint module). Purge protection follows the<br/>provider default (off); soft delete (7 days) still protects deleted stores, and disposable<br/>stores stay reusable by name. | <pre>map(object({<br/>    sku                        = optional(string, "standard")<br/>    local_auth_enabled         = optional(bool, false)<br/>    public_network_access      = optional(string, "Enabled")<br/>    purge_protection_enabled   = optional(bool, false)<br/>    soft_delete_retention_days = optional(number, 7)<br/><br/>    data_plane_proxy_authentication_mode             = optional(string)<br/>    data_plane_proxy_private_link_delegation_enabled = optional(bool)<br/><br/>    identity = optional(object({<br/>      type         = string<br/>      identity_ids = optional(list(string), [])<br/>    }))<br/><br/>    encryption = optional(object({<br/>      key_vault_key_identifier = optional(string)<br/>      identity_client_id       = optional(string)<br/>    }))<br/><br/>    replicas = optional(map(object({<br/>      location = string<br/>    })), {})<br/>  }))</pre> | `{}` | no |
+| <a name="input_location"></a> [location](#input\_location) | Azure region for the stores. Only needed when app\_configurations is non-empty; a data-only call (keys and features against existing stores) can omit it. | `string` | `null` | no |
+| <a name="input_resource_group_id"></a> [resource\_group\_id](#input\_resource\_group\_id) | Resource id of the resource group to create the stores in. The name and subscription are parsed from it (pass the rg module's ids output). Only needed when app\_configurations is non-empty; a data-only call (keys and features against existing stores) can omit it. | `string` | `null` | no |
+| <a name="input_tags"></a> [tags](#input\_tags) | Tags applied to the stores. | `map(string)` | `{}` | no |
 
 ## Outputs
 
 | Name | Description |
 |------|-------------|
-| <a name="output_app_configuration_endpoints"></a> [app\_configuration\_endpoints](#output\_app\_configuration\_endpoints) | The endpoints of the App Configuration stores |
-| <a name="output_app_configuration_features"></a> [app\_configuration\_features](#output\_app\_configuration\_features) | The features created in the App Configuration stores |
-| <a name="output_app_configuration_identities"></a> [app\_configuration\_identities](#output\_app\_configuration\_identities) | The managed identities associated with the App Configuration stores |
-| <a name="output_app_configuration_ids"></a> [app\_configuration\_ids](#output\_app\_configuration\_ids) | The IDs of the App Configuration stores |
-| <a name="output_app_configuration_key_values"></a> [app\_configuration\_key\_values](#output\_app\_configuration\_key\_values) | The key-value pairs created in the App Configuration stores |
-| <a name="output_app_configuration_primary_read_keys"></a> [app\_configuration\_primary\_read\_keys](#output\_app\_configuration\_primary\_read\_keys) | The primary read keys for the App Configuration stores |
-| <a name="output_app_configuration_primary_write_keys"></a> [app\_configuration\_primary\_write\_keys](#output\_app\_configuration\_primary\_write\_keys) | The primary write keys for the App Configuration stores |
-| <a name="output_app_configuration_role_assignments"></a> [app\_configuration\_role\_assignments](#output\_app\_configuration\_role\_assignments) | The role assignments created for App Configuration stores |
-| <a name="output_app_configuration_secondary_read_keys"></a> [app\_configuration\_secondary\_read\_keys](#output\_app\_configuration\_secondary\_read\_keys) | The secondary read keys for the App Configuration stores |
-| <a name="output_app_configuration_secondary_write_keys"></a> [app\_configuration\_secondary\_write\_keys](#output\_app\_configuration\_secondary\_write\_keys) | The secondary write keys for the App Configuration stores |
-| <a name="output_app_configuration_secret_key_values"></a> [app\_configuration\_secret\_key\_values](#output\_app\_configuration\_secret\_key\_values) | The secret key-value pairs created in the App Configuration stores |
-| <a name="output_application_security_group_ids"></a> [application\_security\_group\_ids](#output\_application\_security\_group\_ids) | The IDs of the Application Security Groups created for Private Endpoints |
-| <a name="output_private_endpoint_asg_association_ids"></a> [private\_endpoint\_asg\_association\_ids](#output\_private\_endpoint\_asg\_association\_ids) | The IDs of the Private Endpoint Γåö ASG association resources |
-| <a name="output_private_endpoint_ids"></a> [private\_endpoint\_ids](#output\_private\_endpoint\_ids) | The IDs of the Private Endpoints created for each App Configuration store |
-| <a name="output_private_endpoint_network_interface_ids"></a> [private\_endpoint\_network\_interface\_ids](#output\_private\_endpoint\_network\_interface\_ids) | The network interface IDs attached to each Private Endpoint |
+| <a name="output_app_configuration_ids_zipmap"></a> [app\_configuration\_ids\_zipmap](#output\_app\_configuration\_ids\_zipmap) | Map of store name to an object of its name and resource id, for easy composition. |
+| <a name="output_app_configurations"></a> [app\_configurations](#output\_app\_configurations) | Map of store name to its useful (non-sensitive) attributes. |
+| <a name="output_endpoints"></a> [endpoints](#output\_endpoints) | Map of store name to its data-plane endpoint URL. |
+| <a name="output_feature_ids"></a> [feature\_ids](#output\_feature\_ids) | Map of feature entry key to its resource id. |
+| <a name="output_identities"></a> [identities](#output\_identities) | Map of store name to its managed identity (principal\_id, tenant\_id), null when the store has none. |
+| <a name="output_ids"></a> [ids](#output\_ids) | Map of store name to resource id. |
+| <a name="output_key_ids"></a> [key\_ids](#output\_key\_ids) | Map of key entry key to its resource id. |
+| <a name="output_primary_read_keys"></a> [primary\_read\_keys](#output\_primary\_read\_keys) | Map of store name to its primary read access key (id, secret, connection\_string). Empty objects when local auth is disabled. |
+| <a name="output_primary_write_keys"></a> [primary\_write\_keys](#output\_primary\_write\_keys) | Map of store name to its primary write access key (id, secret, connection\_string). Empty objects when local auth is disabled. |
+| <a name="output_replica_endpoints"></a> [replica\_endpoints](#output\_replica\_endpoints) | Map of store name to a map of replica name to replica endpoint URL. |
+| <a name="output_resource_group_name"></a> [resource\_group\_name](#output\_resource\_group\_name) | Resource group name parsed from resource\_group\_id, null on a data-only call. |
+| <a name="output_secondary_read_keys"></a> [secondary\_read\_keys](#output\_secondary\_read\_keys) | Map of store name to its secondary read access key (id, secret, connection\_string). Empty objects when local auth is disabled. |
+| <a name="output_secondary_write_keys"></a> [secondary\_write\_keys](#output\_secondary\_write\_keys) | Map of store name to its secondary write access key (id, secret, connection\_string). Empty objects when local auth is disabled. |
+| <a name="output_subscription_id"></a> [subscription\_id](#output\_subscription\_id) | Subscription id parsed from resource\_group\_id, null on a data-only call. |
+<!-- END_TF_DOCS -->

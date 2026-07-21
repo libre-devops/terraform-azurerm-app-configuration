@@ -1,109 +1,83 @@
-output "app_configuration_endpoints" {
-  description = "The endpoints of the App Configuration stores"
+output "app_configuration_ids_zipmap" {
+  description = "Map of store name to an object of its name and resource id, for easy composition."
+  value       = { for k, v in azurerm_app_configuration.this : k => { name = v.name, id = v.id } }
+}
+
+output "app_configurations" {
+  description = "Map of store name to its useful (non-sensitive) attributes."
+  value = {
+    for k, v in azurerm_app_configuration.this : k => {
+      id                       = v.id
+      name                     = v.name
+      endpoint                 = v.endpoint
+      sku                      = v.sku
+      local_auth_enabled       = v.local_auth_enabled
+      public_network_access    = v.public_network_access
+      purge_protection_enabled = v.purge_protection_enabled
+    }
+  }
+}
+
+output "endpoints" {
+  description = "Map of store name to its data-plane endpoint URL."
   value       = { for k, v in azurerm_app_configuration.this : k => v.endpoint }
 }
 
-output "app_configuration_features" {
-  description = "The features created in the App Configuration stores"
-  value = { for k, v in azurerm_app_configuration_feature.this : k => {
-    id                     = v.id
-    name                   = v.name
-    key                    = v.key
-    configuration_store_id = v.configuration_store_id
-    enabled                = v.enabled
-    locked                 = v.locked
-    etag                   = v.etag
-  } }
+output "feature_ids" {
+  description = "Map of feature entry key to its resource id."
+  value       = { for k, v in azurerm_app_configuration_feature.this : k => v.id }
 }
 
-output "app_configuration_identities" {
-  description = "The managed identities associated with the App Configuration stores"
-  value       = { for k, v in azurerm_app_configuration.this : k => v.identity }
+output "identities" {
+  description = "Map of store name to its managed identity (principal_id, tenant_id), null when the store has none."
+  value       = { for k, v in azurerm_app_configuration.this : k => length(v.identity) > 0 ? one(v.identity) : null }
 }
 
-output "app_configuration_ids" {
-  description = "The IDs of the App Configuration stores"
+output "ids" {
+  description = "Map of store name to resource id."
   value       = { for k, v in azurerm_app_configuration.this : k => v.id }
 }
 
-output "app_configuration_key_values" {
-  description = "The key-value pairs created in the App Configuration stores"
-  value = { for k, v in azurerm_app_configuration_key.key_value_pairs : k => {
-    id                     = v.id
-    key                    = v.key
-    configuration_store_id = v.configuration_store_id
-    label                  = v.label
-    content_type           = v.content_type
-    type                   = v.type
-    locked                 = v.locked
-    etag                   = v.etag
-  } }
+output "key_ids" {
+  description = "Map of key entry key to its resource id."
+  value       = { for k, v in azurerm_app_configuration_key.this : k => v.id }
 }
 
-output "app_configuration_primary_read_keys" {
-  description = "The primary read keys for the App Configuration stores"
+output "primary_read_keys" {
+  description = "Map of store name to its primary read access key (id, secret, connection_string). Empty objects when local auth is disabled."
   value       = { for k, v in azurerm_app_configuration.this : k => v.primary_read_key }
   sensitive   = true
 }
 
-output "app_configuration_primary_write_keys" {
-  description = "The primary write keys for the App Configuration stores"
+output "primary_write_keys" {
+  description = "Map of store name to its primary write access key (id, secret, connection_string). Empty objects when local auth is disabled."
   value       = { for k, v in azurerm_app_configuration.this : k => v.primary_write_key }
   sensitive   = true
 }
 
-output "app_configuration_role_assignments" {
-  description = "The role assignments created for App Configuration stores"
-  value = { for k, v in azurerm_role_assignment.app_config_data_owner : k => {
-    id                   = v.id
-    principal_id         = v.principal_id
-    scope                = v.scope
-    role_definition_name = v.role_definition_name
-  } }
+output "replica_endpoints" {
+  description = "Map of store name to a map of replica name to replica endpoint URL."
+  value       = { for k, v in azurerm_app_configuration.this : k => { for r in v.replica : r.name => r.endpoint } }
 }
 
-output "app_configuration_secondary_read_keys" {
-  description = "The secondary read keys for the App Configuration stores"
+output "resource_group_name" {
+  description = "Resource group name parsed from resource_group_id, null on a data-only call."
+  value       = local.resource_group_name
+}
+
+output "secondary_read_keys" {
+  description = "Map of store name to its secondary read access key (id, secret, connection_string). Empty objects when local auth is disabled."
   value       = { for k, v in azurerm_app_configuration.this : k => v.secondary_read_key }
   sensitive   = true
 }
 
-output "app_configuration_secondary_write_keys" {
-  description = "The secondary write keys for the App Configuration stores"
+output "secondary_write_keys" {
+  description = "Map of store name to its secondary write access key (id, secret, connection_string). Empty objects when local auth is disabled."
   value       = { for k, v in azurerm_app_configuration.this : k => v.secondary_write_key }
   sensitive   = true
 }
 
-output "app_configuration_secret_key_values" {
-  description = "The secret key-value pairs created in the App Configuration stores"
-  value = { for k, v in azurerm_app_configuration_key.secret_key_value_pairs : k => {
-    id                     = v.id
-    key                    = v.key
-    configuration_store_id = v.configuration_store_id
-    label                  = v.label
-    content_type           = v.content_type
-    type                   = v.type
-    locked                 = v.locked
-    etag                   = v.etag
-  } }
-}
-
-output "application_security_group_ids" {
-  description = "The IDs of the Application Security Groups created for Private Endpoints"
-  value       = { for k, v in azurerm_application_security_group.pep_asg : k => v.id }
-}
-
-output "private_endpoint_asg_association_ids" {
-  description = "The IDs of the Private Endpoint ↔ ASG association resources"
-  value       = { for k, v in azurerm_private_endpoint_application_security_group_association.pep_asg_association : k => v.id }
-}
-
-output "private_endpoint_ids" {
-  description = "The IDs of the Private Endpoints created for each App Configuration store"
-  value       = { for k, v in azurerm_private_endpoint.this : k => v.id }
-}
-
-output "private_endpoint_network_interface_ids" {
-  description = "The network interface IDs attached to each Private Endpoint"
-  value       = { for k, v in azurerm_private_endpoint.this : k => v.network_interface }
+output "subscription_id" {
+  description = "Subscription id parsed from resource_group_id, null on a data-only call."
+  value       = var.resource_group_id != null ? local.rg.subscription_id : null
 }
