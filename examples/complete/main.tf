@@ -136,8 +136,8 @@ module "app_configuration_data" {
       configuration_store_id = module.app_configuration.ids[local.appcs_name]
       enabled                = true
       timewindow_filters = [{
-        start = "Mon, 01 Dec 2025 00:00:00 GMT"
-        end   = "Wed, 31 Dec 2025 23:59:59 GMT"
+        start = "2025-12-01T00:00:00Z"
+        end   = "2025-12-31T23:59:59Z"
       }]
     }
     "percent-and-custom" = {

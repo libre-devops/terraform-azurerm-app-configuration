@@ -62,6 +62,14 @@ variable "app_configuration_features" {
     condition     = alltrue([for v in values(var.app_configuration_features) : alltrue([for t in v.targeting_filters : t.default_rollout_percentage >= 0 && t.default_rollout_percentage <= 100 && alltrue([for g in t.groups : g.rollout_percentage >= 0 && g.rollout_percentage <= 100])])])
     error_message = "Targeting filter rollout percentages must be between 0 and 100."
   }
+
+  validation {
+    condition = alltrue([for v in values(var.app_configuration_features) : alltrue([
+      for t in v.timewindow_filters :
+      (t.start == null ? true : can(formatdate("YYYY", t.start))) && (t.end == null ? true : can(formatdate("YYYY", t.end)))
+    ])])
+    error_message = "Timewindow filter start and end must be RFC3339 timestamps (for example 2025-12-01T00:00:00Z); the provider rejects RFC1123 dates."
+  }
 }
 
 variable "app_configuration_keys" {

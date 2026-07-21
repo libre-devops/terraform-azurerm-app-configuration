@@ -322,3 +322,20 @@ run "warns_on_local_auth_enabled" {
 
   expect_failures = [check.prefer_entra_id_data_plane]
 }
+
+run "rejects_non_rfc3339_timewindow" {
+  command = plan
+
+  variables {
+    app_configuration_features = {
+      "bad" = {
+        app_configuration_key = "appcs-ldo-uks-tst-001"
+        timewindow_filters = [{
+          start = "Mon, 01 Dec 2025 00:00:00 GMT"
+        }]
+      }
+    }
+  }
+
+  expect_failures = [var.app_configuration_features]
+}
