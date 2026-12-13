@@ -27,7 +27,7 @@ module "tags" {
 
 module "rg" {
   source  = "libre-devops/rg/azurerm"
-  version = "~> 4.0"
+  version = "~> 5.0"
 
   resource_groups = [{ name = local.rg_name, location = local.location, tags = module.tags.tags }]
 }
@@ -64,7 +64,7 @@ module "app_configuration" {
 # Grant the applier data-plane write access to the store via the role-assignment module.
 module "appcs_rbac" {
   source  = "libre-devops/role-assignment/azurerm"
-  version = "~> 4.0"
+  version = "~> 5.0"
 
   role_assignments = {
     appcs-data-owner = {

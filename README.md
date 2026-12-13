@@ -51,7 +51,7 @@ needs no `resource_group_id` or `location`).
 ```hcl
 module "app_configuration" {
   source  = "libre-devops/app-configuration/azurerm"
-  version = "~> 4.0"
+  version = "~> 5.0"
 
   resource_group_id = module.rg.ids["rg-ldo-uks-prd-001"]
   location          = "uksouth"
@@ -127,15 +127,15 @@ The Requirements, Providers, Inputs, Outputs, and Resources below are generated 
 ## Requirements
 
 | Name | Version |
-|------|---------|
-| <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.9.0, < 2.0.0 |
-| <a name="requirement_azurerm"></a> [azurerm](#requirement\_azurerm) | >= 4.0.0, < 5.0.0 |
+| ---- | ------- |
+| <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.17.0, < 2.0.0 |
+| <a name="requirement_azurerm"></a> [azurerm](#requirement\_azurerm) | >= 5.0.0, < 6.0.0 |
 
 ## Providers
 
 | Name | Version |
-|------|---------|
-| <a name="provider_azurerm"></a> [azurerm](#provider\_azurerm) | >= 4.0.0, < 5.0.0 |
+| ---- | ------- |
+| <a name="provider_azurerm"></a> [azurerm](#provider\_azurerm) | >= 5.0.0, < 6.0.0 |
 
 ## Modules
 
@@ -144,7 +144,7 @@ No modules.
 ## Resources
 
 | Name | Type |
-|------|------|
+| ---- | ---- |
 | [azurerm_app_configuration.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/app_configuration) | resource |
 | [azurerm_app_configuration_feature.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/app_configuration_feature) | resource |
 | [azurerm_app_configuration_key.this](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/app_configuration_key) | resource |
@@ -152,7 +152,7 @@ No modules.
 ## Inputs
 
 | Name | Description | Type | Default | Required |
-|------|-------------|------|---------|:--------:|
+| ---- | ----------- | ---- | ------- | :------: |
 | <a name="input_app_configuration_features"></a> [app\_configuration\_features](#input\_app\_configuration\_features) | Feature flags to write, keyed by a friendly name (the flag name defaults to the map key).<br/>Each entry targets exactly one store: app\_configuration\_key references a store created in this<br/>call by its map key, configuration\_store\_id an existing store by id. Filters (targeting,<br/>timewindow, custom, percentage) gate when the flag evaluates true. Writing features needs the<br/>App Configuration Data Owner role on the store; a fresh grant is eventually consistent, so<br/>settle it (time\_sleep) before the first write. | <pre>map(object({<br/>    app_configuration_key  = optional(string)<br/>    configuration_store_id = optional(string)<br/><br/>    name                    = optional(string)<br/>    description             = optional(string)<br/>    enabled                 = optional(bool, false)<br/>    key                     = optional(string)<br/>    label                   = optional(string)<br/>    locked                  = optional(bool, false)<br/>    percentage_filter_value = optional(number)<br/>    targeting_filters = optional(list(object({<br/>      default_rollout_percentage = number<br/>      users                      = optional(list(string), [])<br/>      groups = optional(list(object({<br/>        name               = string<br/>        rollout_percentage = number<br/>      })), [])<br/>    })), [])<br/>    timewindow_filters = optional(list(object({<br/>      start = optional(string)<br/>      end   = optional(string)<br/>    })), [])<br/>    custom_filters = optional(list(object({<br/>      name       = string<br/>      parameters = optional(map(string), {})<br/>    })), [])<br/>    tags = optional(map(string), {})<br/>  }))</pre> | `{}` | no |
 | <a name="input_app_configuration_keys"></a> [app\_configuration\_keys](#input\_app\_configuration\_keys) | Configuration keys to write, keyed by a friendly name (the configuration key defaults to the map<br/>key). Each entry targets exactly one store: app\_configuration\_key references a store created in<br/>this call by its map key, configuration\_store\_id an existing store by id. type kv stores value<br/>directly (it lands in the store AND in Terraform state, so put secrets in Key Vault and use type<br/>vault with vault\_key\_reference instead). Writing keys needs the App Configuration Data Owner role<br/>on the store; a fresh grant is eventually consistent, so settle it (time\_sleep) before the first<br/>write. | <pre>map(object({<br/>    app_configuration_key  = optional(string)<br/>    configuration_store_id = optional(string)<br/><br/>    key                 = optional(string)<br/>    label               = optional(string)<br/>    type                = optional(string, "kv")<br/>    value               = optional(string)<br/>    vault_key_reference = optional(string)<br/>    content_type        = optional(string)<br/>    locked              = optional(bool, false)<br/>    tags                = optional(map(string), {})<br/>  }))</pre> | `{}` | no |
 | <a name="input_app_configurations"></a> [app\_configurations](#input\_app\_configurations) | App Configuration stores to create, keyed by store name. Full azurerm\_app\_configuration surface:<br/>sku (free, developer, standard, premium), identity, customer-managed-key encryption, replicas<br/>(geo-replication, keyed by replica name), soft delete and purge protection, and the ARM data<br/>plane proxy settings.<br/><br/>Secure defaults: local\_auth\_enabled false (access keys disabled, data plane is Entra ID only,<br/>which is also how this module writes keys and features). public\_network\_access defaults to<br/>Enabled because the store has no IP firewall: to lock it down set it to Disabled and reach the<br/>store through a private endpoint (private-endpoint module). Purge protection follows the<br/>provider default (off); soft delete (7 days) still protects deleted stores, and disposable<br/>stores stay reusable by name. | <pre>map(object({<br/>    sku                        = optional(string, "standard")<br/>    local_auth_enabled         = optional(bool, false)<br/>    public_network_access      = optional(string, "Enabled")<br/>    purge_protection_enabled   = optional(bool, false)<br/>    soft_delete_retention_days = optional(number, 7)<br/><br/>    data_plane_proxy_authentication_mode             = optional(string)<br/>    data_plane_proxy_private_link_delegation_enabled = optional(bool)<br/><br/>    identity = optional(object({<br/>      type         = string<br/>      identity_ids = optional(list(string), [])<br/>    }))<br/><br/>    encryption = optional(object({<br/>      key_vault_key_identifier = optional(string)<br/>      identity_client_id       = optional(string)<br/>    }))<br/><br/>    replicas = optional(map(object({<br/>      location = string<br/>    })), {})<br/>  }))</pre> | `{}` | no |
@@ -163,7 +163,7 @@ No modules.
 ## Outputs
 
 | Name | Description |
-|------|-------------|
+| ---- | ----------- |
 | <a name="output_app_configuration_ids_zipmap"></a> [app\_configuration\_ids\_zipmap](#output\_app\_configuration\_ids\_zipmap) | Map of store name to an object of its name and resource id, for easy composition. |
 | <a name="output_app_configurations"></a> [app\_configurations](#output\_app\_configurations) | Map of store name to its useful (non-sensitive) attributes. |
 | <a name="output_endpoints"></a> [endpoints](#output\_endpoints) | Map of store name to its data-plane endpoint URL. |

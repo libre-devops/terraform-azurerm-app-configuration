@@ -8,6 +8,12 @@ provider "azurerm" {
     }
   }
 
+  # azurerm 5 registers no resource providers by default, so name the ones this example needs.
+  resource_providers_to_register = [
+    "Microsoft.AppConfiguration",
+    "Microsoft.Authorization",
+  ]
+
   storage_use_azuread = true
   use_oidc            = true
 }

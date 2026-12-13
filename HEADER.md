@@ -51,7 +51,7 @@ needs no `resource_group_id` or `location`).
 ```hcl
 module "app_configuration" {
   source  = "libre-devops/app-configuration/azurerm"
-  version = "~> 4.0"
+  version = "~> 5.0"
 
   resource_group_id = module.rg.ids["rg-ldo-uks-prd-001"]
   location          = "uksouth"
