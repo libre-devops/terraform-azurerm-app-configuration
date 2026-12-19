@@ -194,6 +194,7 @@ run "rejects_encryption_without_identity" {
   variables {
     app_configurations = {
       "appcs-bad" = {
+        identity   = { type = "None" }
         encryption = { key_vault_key_identifier = "https://kv.vault.azure.net/keys/k" }
       }
     }
@@ -338,4 +339,58 @@ run "rejects_non_rfc3339_timewindow" {
   }
 
   expect_failures = [var.app_configuration_features]
+}
+
+# Every store gets a system-assigned identity unless the caller says otherwise.
+run "identity_defaults_to_system_assigned" {
+  command = plan
+
+  assert {
+    condition     = one(azurerm_app_configuration.this["appcs-ldo-uks-tst-001"].identity).type == "SystemAssigned"
+    error_message = "A store without identity should get a system-assigned identity."
+  }
+}
+
+run "identity_none_omits_the_identity_block" {
+  command = plan
+
+  variables {
+    app_configurations = {
+      "appcs-ldo-uks-tst-001" = { identity = { type = "None" } }
+    }
+  }
+
+  assert {
+    condition     = length(azurerm_app_configuration.this["appcs-ldo-uks-tst-001"].identity) == 0
+    error_message = "identity = { type = \"None\" } should omit the identity block."
+  }
+
+  assert {
+    condition     = output.identities["appcs-ldo-uks-tst-001"] == null
+    error_message = "The identities output should be null for a store with identity None."
+  }
+}
+
+run "rejects_an_unknown_identity_type" {
+  command = plan
+
+  variables {
+    app_configurations = {
+      "appcs-ldo-uks-tst-001" = { identity = { type = "Systemassigned" } }
+    }
+  }
+
+  expect_failures = [var.app_configurations]
+}
+
+run "rejects_user_assigned_identity_without_identity_ids" {
+  command = plan
+
+  variables {
+    app_configurations = {
+      "appcs-ldo-uks-tst-001" = { identity = { type = "UserAssigned" } }
+    }
+  }
+
+  expect_failures = [var.app_configurations]
 }

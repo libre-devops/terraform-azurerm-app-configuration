@@ -1,11 +1,10 @@
-# Complete call: the full store surface plus the data plane. rg -> a store with a geo-replica and a
-# system-assigned identity -> App Configuration Data Owner for the applier (data-plane RBAC is
+# Complete call: the full store surface plus the data plane. rg -> a store with a geo-replica and the
+# default system-assigned identity -> App Configuration Data Owner for the applier (data-plane RBAC is
 # eventually consistent, so a time_sleep settles the grant) -> a second, data-only call of the same
 # module writing keys and feature flags against the store id. The split exists BECAUSE of that RBAC
 # settle: keys cannot be written in the same call that creates the store unless the applier already
-# holds a data-plane role. Customer-managed-key encryption is supported by the module but not
-# demonstrated live (it needs a Key Vault, a key, and a user-assigned identity; the mocked tests cover
-# it). A vault-referenced key is likewise gated behind var.vault_secret_id. Blocks are ordered by
+# holds a data-plane role. Customer-managed-key encryption is supported by the module but not shown
+# here (it needs a Key Vault, a key, and a user-assigned identity). A vault-referenced key is likewise gated behind var.vault_secret_id. Blocks are ordered by
 # dependency, top to bottom.
 locals {
   location   = lookup(var.regions, var.loc, "uksouth")
@@ -35,7 +34,7 @@ module "rg" {
 data "azurerm_client_config" "current" {}
 
 # The store: standard sku (replicas and soft delete need standard or premium), a geo-replica in a
-# second region, a system-assigned identity, and access keys disabled (the secure default; everything
+# second region, the default system-assigned identity, and access keys disabled (the secure default; everything
 # below talks to the data plane with Entra ID). Disposable example store: purge protection off and
 # the shortest soft-delete retention, so repeat runs can reuse the name.
 module "app_configuration" {
@@ -49,10 +48,6 @@ module "app_configuration" {
     (local.appcs_name) = {
       sku                        = "standard"
       soft_delete_retention_days = 1
-
-      identity = {
-        type = "SystemAssigned"
-      }
 
       replicas = {
         "ukwest" = { location = "ukwest" }

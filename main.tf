@@ -9,6 +9,14 @@
 locals {
   rg                  = var.resource_group_id != null ? provider::azurerm::parse_resource_id(var.resource_group_id) : null
   resource_group_name = var.resource_group_id != null ? local.rg.resource_group_name : null
+
+  # System-assigned unless the caller says otherwise: identity = { type = "None" } opts out.
+  identities = {
+    for k, v in var.app_configurations : k => (
+      v.identity == null ? { type = "SystemAssigned", identity_ids = tolist(null) } :
+      v.identity.type == "None" ? null : v.identity
+    )
+  }
 }
 
 resource "azurerm_app_configuration" "this" {
@@ -29,7 +37,7 @@ resource "azurerm_app_configuration" "this" {
   data_plane_proxy_private_link_delegation_enabled = each.value.data_plane_proxy_private_link_delegation_enabled
 
   dynamic "identity" {
-    for_each = each.value.identity != null ? [each.value.identity] : []
+    for_each = local.identities[each.key] == null ? [] : [local.identities[each.key]]
     content {
       type         = identity.value.type
       identity_ids = identity.value.identity_ids

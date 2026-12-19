@@ -30,9 +30,11 @@ identity, customer-managed-key encryption, geo-replicas, soft delete and purge p
 plane proxy) plus the data plane: **configuration keys** (`azurerm_app_configuration_key`) and
 **feature flags** (`azurerm_app_configuration_feature`, with targeting, timewindow, custom, and
 percentage filters). Secure by default: **access keys disabled** (`local_auth_enabled = false`, the
-data plane is Entra ID only, which is also how this module writes keys and features). The store has
-no IP firewall, so `public_network_access` defaults to Enabled; set it to Disabled and reach the
-store through the `private-endpoint` module for network isolation. The resource group is passed by id.
+data plane is Entra ID only, which is also how this module writes keys and features), and a
+**system-assigned managed identity** unless `identity` is set (`identity = { type = "None" }` for
+none, or user-assigned identities with `identity_ids`). The store has no IP firewall, so
+`public_network_access` defaults to Enabled; set it to Disabled and reach the store through the
+`private-endpoint` module for network isolation. The resource group is passed by id.
 
 Keys and features target a store created in the same call (by its map key) or an **existing** store
 (by `configuration_store_id`). The split matters because writing the data plane needs the
@@ -78,11 +80,32 @@ The inline `app_configuration_keys` form above only works when the applier alrea
 role on new stores' scope (for example an inherited subscription-level grant); otherwise use the
 two-call pattern shown in [`examples/complete`](./examples/complete).
 
+## Upgrading from 5.0.x to 5.1.0
+
+**System-assigned identity.** Every store now gets a system-assigned managed identity unless
+`identity` is set. An existing store that had no identity gets an in-place update that adds one on
+the next apply; nothing is replaced. To keep a store without one, set `identity = { type = "None" }`
+on it:
+
+```hcl
+app_configurations = {
+  "appcs-ldo-uks-prd-001" = {
+    identity = { type = "None" }
+  }
+}
+```
+
+A store that already sets `identity` plans as it did on 5.0.x. 5.1.0 also checks at plan time what
+the provider or Azure refused at apply: `identity.type` must be `None`, `SystemAssigned`,
+`UserAssigned` or `"SystemAssigned, UserAssigned"`, and `identity_ids` is required for a
+`UserAssigned` type and not allowed for the others. Customer-managed-key `encryption` still needs an
+identity, so it cannot be combined with `identity = { type = "None" }`.
+
 ## Examples
 
 - [`examples/minimal`](./examples/minimal) - a single store with the secure defaults.
-- [`examples/complete`](./examples/complete) - a store with a geo-replica and a system-assigned
-  identity, the App Configuration Data Owner grant with an RBAC settle, and a data-only second call
+- [`examples/complete`](./examples/complete) - a store with a geo-replica and the default
+  system-assigned identity, the App Configuration Data Owner grant with an RBAC settle, and a data-only second call
   writing keys (plain, JSON, locked, and optionally vault-referenced) and feature flags exercising
   every filter type.
 

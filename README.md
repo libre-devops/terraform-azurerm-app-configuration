@@ -30,9 +30,11 @@ identity, customer-managed-key encryption, geo-replicas, soft delete and purge p
 plane proxy) plus the data plane: **configuration keys** (`azurerm_app_configuration_key`) and
 **feature flags** (`azurerm_app_configuration_feature`, with targeting, timewindow, custom, and
 percentage filters). Secure by default: **access keys disabled** (`local_auth_enabled = false`, the
-data plane is Entra ID only, which is also how this module writes keys and features). The store has
-no IP firewall, so `public_network_access` defaults to Enabled; set it to Disabled and reach the
-store through the `private-endpoint` module for network isolation. The resource group is passed by id.
+data plane is Entra ID only, which is also how this module writes keys and features), and a
+**system-assigned managed identity** unless `identity` is set (`identity = { type = "None" }` for
+none, or user-assigned identities with `identity_ids`). The store has no IP firewall, so
+`public_network_access` defaults to Enabled; set it to Disabled and reach the store through the
+`private-endpoint` module for network isolation. The resource group is passed by id.
 
 Keys and features target a store created in the same call (by its map key) or an **existing** store
 (by `configuration_store_id`). The split matters because writing the data plane needs the
@@ -78,11 +80,32 @@ The inline `app_configuration_keys` form above only works when the applier alrea
 role on new stores' scope (for example an inherited subscription-level grant); otherwise use the
 two-call pattern shown in [`examples/complete`](./examples/complete).
 
+## Upgrading from 5.0.x to 5.1.0
+
+**System-assigned identity.** Every store now gets a system-assigned managed identity unless
+`identity` is set. An existing store that had no identity gets an in-place update that adds one on
+the next apply; nothing is replaced. To keep a store without one, set `identity = { type = "None" }`
+on it:
+
+```hcl
+app_configurations = {
+  "appcs-ldo-uks-prd-001" = {
+    identity = { type = "None" }
+  }
+}
+```
+
+A store that already sets `identity` plans as it did on 5.0.x. 5.1.0 also checks at plan time what
+the provider or Azure refused at apply: `identity.type` must be `None`, `SystemAssigned`,
+`UserAssigned` or `"SystemAssigned, UserAssigned"`, and `identity_ids` is required for a
+`UserAssigned` type and not allowed for the others. Customer-managed-key `encryption` still needs an
+identity, so it cannot be combined with `identity = { type = "None" }`.
+
 ## Examples
 
 - [`examples/minimal`](./examples/minimal) - a single store with the secure defaults.
-- [`examples/complete`](./examples/complete) - a store with a geo-replica and a system-assigned
-  identity, the App Configuration Data Owner grant with an RBAC settle, and a data-only second call
+- [`examples/complete`](./examples/complete) - a store with a geo-replica and the default
+  system-assigned identity, the App Configuration Data Owner grant with an RBAC settle, and a data-only second call
   writing keys (plain, JSON, locked, and optionally vault-referenced) and feature flags exercising
   every filter type.
 
@@ -155,7 +178,7 @@ No modules.
 | ---- | ----------- | ---- | ------- | :------: |
 | <a name="input_app_configuration_features"></a> [app\_configuration\_features](#input\_app\_configuration\_features) | Feature flags to write, keyed by a friendly name (the flag name defaults to the map key).<br/>Each entry targets exactly one store: app\_configuration\_key references a store created in this<br/>call by its map key, configuration\_store\_id an existing store by id. Filters (targeting,<br/>timewindow, custom, percentage) gate when the flag evaluates true. Writing features needs the<br/>App Configuration Data Owner role on the store; a fresh grant is eventually consistent, so<br/>settle it (time\_sleep) before the first write. | <pre>map(object({<br/>    app_configuration_key  = optional(string)<br/>    configuration_store_id = optional(string)<br/><br/>    name                    = optional(string)<br/>    description             = optional(string)<br/>    enabled                 = optional(bool, false)<br/>    key                     = optional(string)<br/>    label                   = optional(string)<br/>    locked                  = optional(bool, false)<br/>    percentage_filter_value = optional(number)<br/>    targeting_filters = optional(list(object({<br/>      default_rollout_percentage = number<br/>      users                      = optional(list(string), [])<br/>      groups = optional(list(object({<br/>        name               = string<br/>        rollout_percentage = number<br/>      })), [])<br/>    })), [])<br/>    timewindow_filters = optional(list(object({<br/>      start = optional(string)<br/>      end   = optional(string)<br/>    })), [])<br/>    custom_filters = optional(list(object({<br/>      name       = string<br/>      parameters = optional(map(string), {})<br/>    })), [])<br/>    tags = optional(map(string), {})<br/>  }))</pre> | `{}` | no |
 | <a name="input_app_configuration_keys"></a> [app\_configuration\_keys](#input\_app\_configuration\_keys) | Configuration keys to write, keyed by a friendly name (the configuration key defaults to the map<br/>key). Each entry targets exactly one store: app\_configuration\_key references a store created in<br/>this call by its map key, configuration\_store\_id an existing store by id. type kv stores value<br/>directly (it lands in the store AND in Terraform state, so put secrets in Key Vault and use type<br/>vault with vault\_key\_reference instead). Writing keys needs the App Configuration Data Owner role<br/>on the store; a fresh grant is eventually consistent, so settle it (time\_sleep) before the first<br/>write. | <pre>map(object({<br/>    app_configuration_key  = optional(string)<br/>    configuration_store_id = optional(string)<br/><br/>    key                 = optional(string)<br/>    label               = optional(string)<br/>    type                = optional(string, "kv")<br/>    value               = optional(string)<br/>    vault_key_reference = optional(string)<br/>    content_type        = optional(string)<br/>    locked              = optional(bool, false)<br/>    tags                = optional(map(string), {})<br/>  }))</pre> | `{}` | no |
-| <a name="input_app_configurations"></a> [app\_configurations](#input\_app\_configurations) | App Configuration stores to create, keyed by store name. Full azurerm\_app\_configuration surface:<br/>sku (free, developer, standard, premium), identity, customer-managed-key encryption, replicas<br/>(geo-replication, keyed by replica name), soft delete and purge protection, and the ARM data<br/>plane proxy settings.<br/><br/>Secure defaults: local\_auth\_enabled false (access keys disabled, data plane is Entra ID only,<br/>which is also how this module writes keys and features). public\_network\_access defaults to<br/>Enabled because the store has no IP firewall: to lock it down set it to Disabled and reach the<br/>store through a private endpoint (private-endpoint module). Purge protection follows the<br/>provider default (off); soft delete (7 days) still protects deleted stores, and disposable<br/>stores stay reusable by name. | <pre>map(object({<br/>    sku                        = optional(string, "standard")<br/>    local_auth_enabled         = optional(bool, false)<br/>    public_network_access      = optional(string, "Enabled")<br/>    purge_protection_enabled   = optional(bool, false)<br/>    soft_delete_retention_days = optional(number, 7)<br/><br/>    data_plane_proxy_authentication_mode             = optional(string)<br/>    data_plane_proxy_private_link_delegation_enabled = optional(bool)<br/><br/>    identity = optional(object({<br/>      type         = string<br/>      identity_ids = optional(list(string), [])<br/>    }))<br/><br/>    encryption = optional(object({<br/>      key_vault_key_identifier = optional(string)<br/>      identity_client_id       = optional(string)<br/>    }))<br/><br/>    replicas = optional(map(object({<br/>      location = string<br/>    })), {})<br/>  }))</pre> | `{}` | no |
+| <a name="input_app_configurations"></a> [app\_configurations](#input\_app\_configurations) | App Configuration stores to create, keyed by store name. Full azurerm\_app\_configuration surface:<br/>sku (free, developer, standard, premium), identity, customer-managed-key encryption, replicas<br/>(geo-replication, keyed by replica name), soft delete and purge protection, and the ARM data<br/>plane proxy settings.<br/><br/>Secure defaults: local\_auth\_enabled false (access keys disabled, data plane is Entra ID only,<br/>which is also how this module writes keys and features). public\_network\_access defaults to<br/>Enabled because the store has no IP firewall: to lock it down set it to Disabled and reach the<br/>store through a private endpoint (private-endpoint module). Purge protection follows the<br/>provider default (off); soft delete (7 days) still protects deleted stores, and disposable<br/>stores stay reusable by name.<br/><br/>Identity: each store gets a system-assigned identity unless identity is set.<br/>identity = { type = "None" } leaves a store with no identity (not with encryption);<br/>UserAssigned or "SystemAssigned, UserAssigned" take identity\_ids. | <pre>map(object({<br/>    sku                        = optional(string, "standard")<br/>    local_auth_enabled         = optional(bool, false)<br/>    public_network_access      = optional(string, "Enabled")<br/>    purge_protection_enabled   = optional(bool, false)<br/>    soft_delete_retention_days = optional(number, 7)<br/><br/>    data_plane_proxy_authentication_mode             = optional(string)<br/>    data_plane_proxy_private_link_delegation_enabled = optional(bool)<br/><br/>    # Identity. Unset means SystemAssigned; type "None" means no identity.<br/>    identity = optional(object({<br/>      type         = string<br/>      identity_ids = optional(list(string))<br/>    }))<br/><br/>    encryption = optional(object({<br/>      key_vault_key_identifier = optional(string)<br/>      identity_client_id       = optional(string)<br/>    }))<br/><br/>    replicas = optional(map(object({<br/>      location = string<br/>    })), {})<br/>  }))</pre> | `{}` | no |
 | <a name="input_location"></a> [location](#input\_location) | Azure region for the stores. Only needed when app\_configurations is non-empty; a data-only call (keys and features against existing stores) can omit it. | `string` | `null` | no |
 | <a name="input_resource_group_id"></a> [resource\_group\_id](#input\_resource\_group\_id) | Resource id of the resource group to create the stores in. The name and subscription are parsed from it (pass the rg module's ids output). Only needed when app\_configurations is non-empty; a data-only call (keys and features against existing stores) can omit it. | `string` | `null` | no |
 | <a name="input_tags"></a> [tags](#input\_tags) | Tags applied to the stores. | `map(string)` | `{}` | no |
@@ -168,7 +191,7 @@ No modules.
 | <a name="output_app_configurations"></a> [app\_configurations](#output\_app\_configurations) | Map of store name to its useful (non-sensitive) attributes. |
 | <a name="output_endpoints"></a> [endpoints](#output\_endpoints) | Map of store name to its data-plane endpoint URL. |
 | <a name="output_feature_ids"></a> [feature\_ids](#output\_feature\_ids) | Map of feature entry key to its resource id. |
-| <a name="output_identities"></a> [identities](#output\_identities) | Map of store name to its managed identity (principal\_id, tenant\_id), null when the store has none. |
+| <a name="output_identities"></a> [identities](#output\_identities) | Map of store name to its managed identity (type, identity\_ids, principal\_id, tenant\_id): the system-assigned identity every store has by default, null where identity is None. |
 | <a name="output_ids"></a> [ids](#output\_ids) | Map of store name to resource id. |
 | <a name="output_key_ids"></a> [key\_ids](#output\_key\_ids) | Map of key entry key to its resource id. |
 | <a name="output_primary_read_keys"></a> [primary\_read\_keys](#output\_primary\_read\_keys) | Map of store name to its primary read access key (id, secret, connection\_string). Empty objects when local auth is disabled. |

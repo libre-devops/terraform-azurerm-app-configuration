@@ -149,6 +149,10 @@ variable "app_configurations" {
     store through a private endpoint (private-endpoint module). Purge protection follows the
     provider default (off); soft delete (7 days) still protects deleted stores, and disposable
     stores stay reusable by name.
+
+    Identity: each store gets a system-assigned identity unless identity is set.
+    identity = { type = "None" } leaves a store with no identity (not with encryption);
+    UserAssigned or "SystemAssigned, UserAssigned" take identity_ids.
   EOT
   type = map(object({
     sku                        = optional(string, "standard")
@@ -160,9 +164,10 @@ variable "app_configurations" {
     data_plane_proxy_authentication_mode             = optional(string)
     data_plane_proxy_private_link_delegation_enabled = optional(bool)
 
+    # Identity. Unset means SystemAssigned; type "None" means no identity.
     identity = optional(object({
       type         = string
-      identity_ids = optional(list(string), [])
+      identity_ids = optional(list(string))
     }))
 
     encryption = optional(object({
@@ -207,13 +212,25 @@ variable "app_configurations" {
   }
 
   validation {
-    condition     = alltrue([for v in values(var.app_configurations) : v.identity == null ? true : contains(["SystemAssigned", "UserAssigned", "SystemAssigned, UserAssigned"], v.identity.type)])
-    error_message = "identity.type must be SystemAssigned, UserAssigned, or \"SystemAssigned, UserAssigned\"."
+    condition = alltrue([
+      for v in values(var.app_configurations) :
+      v.identity == null || contains(["None", "SystemAssigned", "UserAssigned", "SystemAssigned, UserAssigned"], try(v.identity.type, ""))
+    ])
+    error_message = "identity.type must be None, SystemAssigned, UserAssigned or \"SystemAssigned, UserAssigned\" (leave identity unset for SystemAssigned)."
   }
 
   validation {
-    condition     = alltrue([for v in values(var.app_configurations) : v.encryption == null ? true : v.identity != null])
-    error_message = "Customer-managed-key encryption needs an identity block (the identity that reads the Key Vault key)."
+    condition = alltrue([
+      for v in values(var.app_configurations) : v.identity == null ? true : (
+        strcontains(try(v.identity.type, ""), "UserAssigned") ? length(coalesce(try(v.identity.identity_ids, null), [])) > 0 : length(coalesce(try(v.identity.identity_ids, null), [])) == 0
+      )
+    ])
+    error_message = "identity_ids is required for a UserAssigned identity type and not allowed for None or SystemAssigned."
+  }
+
+  validation {
+    condition     = alltrue([for v in values(var.app_configurations) : v.encryption == null ? true : try(v.identity.type, "SystemAssigned") != "None"])
+    error_message = "Customer-managed-key encryption needs an identity (the identity that reads the Key Vault key): leave identity unset (SystemAssigned) or give it a type other than None."
   }
 }
 

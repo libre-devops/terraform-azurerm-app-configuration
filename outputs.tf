@@ -29,7 +29,7 @@ output "feature_ids" {
 }
 
 output "identities" {
-  description = "Map of store name to its managed identity (principal_id, tenant_id), null when the store has none."
+  description = "Map of store name to its managed identity (type, identity_ids, principal_id, tenant_id): the system-assigned identity every store has by default, null where identity is None."
   value       = { for k, v in azurerm_app_configuration.this : k => length(v.identity) > 0 ? one(v.identity) : null }
 }
 
