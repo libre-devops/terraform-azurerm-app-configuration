@@ -109,6 +109,24 @@ identity, so it cannot be combined with `identity = { type = "None" }`.
   writing keys (plain, JSON, locked, and optionally vault-referenced) and feature flags exercising
   every filter type.
 
+## Terraform policy
+
+[`policies`](./policies) holds [Terraform policies](https://developer.hashicorp.com/terraform/policy) for
+the resources this module manages. In an HCP Terraform or Terraform Enterprise policy set they check
+every plan, whichever module or resource block a resource comes from.
+
+| Policy | Resource | What it asks for |
+|--------|----------|------------------|
+| `access_keys_off` | `azurerm_app_configuration` | Set `local_auth_enabled` to false, so that the store's access keys stop working and only Microsoft Entra ID gives access to the data. |
+| `secrets_in_key_vault` | `azurerm_app_configuration_key` | Set type to vault and point `vault_key_reference` at a Key Vault secret, so that not everybody who can read the store or the Terraform state can read the secret. Ignore this if the value is not a secret. |
+
+They warn and never stop a run, and the module works the same without them. To use them, copy the
+folder at a release tag into the repository behind your policy set, and raise `enforcement_level` on
+the ones that should stop a run. They need Terraform 1.17 or later. `just policy` checks them with
+[`tfpolicy`](https://developer.hashicorp.com/terraform/policy/install), and the
+[Terraform policy standards](https://libredevops.org/docs/documents/terraform-policy-standards) say how
+they are written.
+
 ## Developing
 
 Local work needs **PowerShell 7+** and **[`just`](https://github.com/casey/just)**, because the recipes
@@ -118,10 +136,10 @@ just with `brew install just`, or `uv tool add rust-just` then `uv run just <rec
 
 Run `just` to list recipes: `just update-ldo-pwsh` (install or force-update LibreDevOpsHelpers from
 PSGallery), `just validate`, `just scan` (Trivy only), `just pwsh-analyze` (PSScriptAnalyzer only),
-`just plan`, `just apply`, `just destroy`, `just e2e`, `just test`, and `just docs` (the
-plan/apply/destroy recipes mirror the action, including the storage firewall dance; `just e2e`
-applies an example then always destroys it, defaulting to `minimal`, so nothing is left running).
-Releasing is also `just`:
+`just plan`, `just apply`, `just destroy`, `just e2e`, `just test`, `just policy` (the Terraform
+policies and their tests; needs tfpolicy), and `just docs` (the plan/apply/destroy recipes mirror
+the action, including the storage firewall dance; `just e2e` applies an example then always
+destroys it, defaulting to `minimal`, so nothing is left running). Releasing is also `just`:
 `just increment-release [patch|minor|major]` bumps, tags, and publishes a GitHub release, and the
 Terraform Registry picks up the tag.
 
